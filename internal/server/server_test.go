@@ -1,0 +1,125 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+
+	"github.com/Template7/chatbot/internal/agent"
+	"github.com/Template7/chatbot/internal/backend"
+	"github.com/Template7/chatbot/internal/store"
+)
+
+type users map[string]string // token -> userId
+
+func (u users) Me(_ context.Context, token string) (backend.User, error) {
+	if id, ok := u[token]; ok {
+		return backend.User{UserID: id}, nil
+	}
+	return backend.User{}, &backend.Error{Status: http.StatusUnauthorized}
+}
+
+// echo replies with the number of messages it was given.
+type echo struct{}
+
+func (echo) Run(_ context.Context, _ string, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
+	emit(agent.Event{Type: "text", Text: msg})
+	return append(h, anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(msg))), nil
+}
+
+type event struct {
+	name string
+	data map[string]any
+}
+
+func post(t *testing.T, h http.Handler, token, body string) (int, []event) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/chat/v1/messages", strings.NewReader(body))
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var evs []event
+	sc := bufio.NewScanner(w.Body)
+	var name string
+	for sc.Scan() {
+		line := sc.Text()
+		if v, ok := strings.CutPrefix(line, "event: "); ok {
+			name = v
+		} else if v, ok := strings.CutPrefix(line, "data: "); ok {
+			var d map[string]any
+			_ = json.Unmarshal([]byte(v), &d)
+			evs = append(evs, event{name, d})
+		}
+	}
+	return w.Code, evs
+}
+
+func newServer(perMinute int) http.Handler {
+	return New(users{"a": "alice", "b": "bob"}, echo{}, store.New(time.Hour, 5), perMinute, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler()
+}
+
+func TestConversationFlow(t *testing.T) {
+	h := newServer(0)
+	code, evs := post(t, h, "a", `{"message":"hi"}`)
+	if code != 200 || len(evs) != 3 || evs[0].name != "conversation" || evs[1].name != "text" || evs[2].name != "done" {
+		t.Fatalf("%d %+v", code, evs)
+	}
+	id := evs[0].data["conversationId"].(string)
+
+	if code, _ := post(t, h, "a", `{"conversationId":"`+id+`","message":"again"}`); code != 200 {
+		t.Fatalf("continue: %d", code)
+	}
+	// Another user can't use it.
+	if code, _ := post(t, h, "b", `{"conversationId":"`+id+`","message":"x"}`); code != 404 {
+		t.Fatalf("other user: %d", code)
+	}
+	r := httptest.NewRequest(http.MethodDelete, "/chat/v1/conversations/"+id, nil)
+	r.Header.Set("Authorization", "Bearer a")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 204 {
+		t.Fatalf("delete: %d", w.Code)
+	}
+}
+
+func TestRejects(t *testing.T) {
+	h := newServer(0)
+	for name, c := range map[string]struct {
+		token, body string
+		want        int
+	}{
+		"no token":     {"", `{"message":"hi"}`, 401},
+		"bad token":    {"zzz", `{"message":"hi"}`, 401},
+		"empty":        {"a", `{"message":"  "}`, 400},
+		"too long":     {"a", `{"message":"` + strings.Repeat("x", MaxMessageChars+1) + `"}`, 400},
+		"bad json":     {"a", `{`, 400},
+		"unknown conv": {"a", `{"conversationId":"nope","message":"hi"}`, 404},
+	} {
+		if code, _ := post(t, h, c.token, c.body); code != c.want {
+			t.Errorf("%s: got %d, want %d", name, code, c.want)
+		}
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	h := newServer(2)
+	for i, want := range []int{200, 200, 429} {
+		if code, _ := post(t, h, "a", `{"message":"hi"}`); code != want {
+			t.Fatalf("request %d: %d", i, code)
+		}
+	}
+	if code, _ := post(t, h, "b", `{"message":"hi"}`); code != 200 {
+		t.Fatalf("other user limited: %d", code)
+	}
+}
