@@ -123,3 +123,37 @@ func TestRateLimit(t *testing.T) {
 		t.Fatalf("other user limited: %d", code)
 	}
 }
+
+// panicOnce panics on its first turn, then echoes.
+type panicOnce struct{ done bool }
+
+func (p *panicOnce) Run(ctx context.Context, tok string, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
+	if !p.done {
+		p.done = true
+		panic("tool blew up")
+	}
+	return echo{}.Run(ctx, tok, h, msg, emit)
+}
+
+func TestPanicReleasesConversation(t *testing.T) {
+	h := New(users{"a": "alice"}, &panicOnce{}, store.New(time.Hour, 5), 0, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler()
+
+	// net/http recovers a handler's panic; here the test does
+	r := httptest.NewRequest(http.MethodPost, "/chat/v1/messages", strings.NewReader(`{"message":"hi"}`))
+	r.Header.Set("Authorization", "Bearer a")
+	w := httptest.NewRecorder()
+	func() {
+		defer func() { _ = recover() }()
+		h.ServeHTTP(w, r)
+	}()
+	_, after, ok := strings.Cut(w.Body.String(), `"conversationId":"`)
+	if !ok {
+		t.Fatalf("no conversation event: %q", w.Body.String())
+	}
+	id, _, _ := strings.Cut(after, `"`)
+
+	// the conversation must not stay busy (409)
+	if code, _ := post(t, h, "a", `{"conversationId":"`+id+`","message":"again"}`); code != 200 {
+		t.Fatalf("after a panic: %d, want 200", code)
+	}
+}
