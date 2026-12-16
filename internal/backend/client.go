@@ -154,9 +154,10 @@ func (c *Client) Wallets(ctx context.Context, token string) ([]Wallet, error) {
 	return r.Data, err
 }
 
-// History returns a page of a wallet's balance history, oldest first.
+// History returns a page of a wallet's balance history, newest first
+// (backend v2.0.3+); NextCursor pages back in time.
 func (c *Client) History(ctx context.Context, token, walletID, cursor string, limit int) (Page[HistoryEntry], error) {
-	q := url.Values{}
+	q := url.Values{"order": {"desc"}}
 	if cursor != "" {
 		q.Set("cursor", cursor)
 	}
