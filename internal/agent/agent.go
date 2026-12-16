@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -40,6 +41,7 @@ type Agent struct {
 	backend Backend
 	cfg     Config
 	log     *slog.Logger
+	now     func() time.Time
 }
 
 // New returns an agent.
@@ -50,7 +52,7 @@ func New(m Model, b Backend, cfg Config, log *slog.Logger) *Agent {
 	if cfg.MaxSteps == 0 {
 		cfg.MaxSteps = 8
 	}
-	return &Agent{model: m, backend: b, cfg: cfg, log: log}
+	return &Agent{model: m, backend: b, cfg: cfg, log: log, now: time.Now}
 }
 
 // ErrRefused means the model declined to answer.
@@ -111,8 +113,12 @@ func (a *Agent) params(history []anthropic.BetaMessageParam) anthropic.BetaMessa
 // returned history is nil and the conversation should be left as it was.
 func (a *Agent) Run(ctx context.Context, token string, history []anthropic.BetaMessageParam, message string, emit func(Event)) ([]anthropic.BetaMessageParam, error) {
 	t := &turn{backend: a.backend, token: token, emit: emit}
-	msgs := append(append([]anthropic.BetaMessageParam(nil), history...),
-		anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(message)))
+	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(message)}
+	if len(history) == 0 {
+		// the model has no clock: give it today's date for "yesterday", "last week"
+		blocks = append([]anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(contextNote(a.now()))}, blocks...)
+	}
+	msgs := append(append([]anthropic.BetaMessageParam(nil), history...), anthropic.NewBetaUserMessage(blocks...))
 
 	for range a.cfg.MaxSteps {
 		resp, err := a.model.Stream(ctx, a.params(msgs), func(s string) { emit(Event{Type: "text", Text: s}) })
@@ -196,4 +202,10 @@ func (c Claude) Stream(ctx context.Context, params anthropic.BetaMessageNewParam
 		return nil, err
 	}
 	return msg, nil
+}
+
+// contextNote is the per-conversation context put before the first message; the
+// system prompt stays fixed so it can be cached.
+func contextNote(now time.Time) string {
+	return "(Context from the app, not from the user: today is " + now.UTC().Format("Monday, 2006-01-02") + " UTC.)"
 }

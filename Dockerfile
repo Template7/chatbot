@@ -1,12 +1,12 @@
 # keep the Go version in sync with .github/workflows/ci.yaml
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/chatbot ./cmd/chatbot
 
-FROM alpine:3.22
+FROM alpine:3.25
 # CA certificates for api.anthropic.com
 RUN apk add --no-cache ca-certificates \
  && addgroup -S -g 10001 app && adduser -S -u 10001 -G app app

@@ -162,7 +162,7 @@ var tools = []tool{
 		},
 	},
 	{
-		def: def("get_wallet_history", "List balance changes of one of the user's wallets, newest first. direction is deposit, withdraw, transferIn or transferOut; timestamp is unix ms.",
+		def: def("get_wallet_history", "List balance changes of one of the user's wallets, oldest first: the first page holds the earliest entries. For recent activity, follow nextCursor to the last page (no nextCursor) and use its last entries. direction is deposit, withdraw, transferIn or transferOut; timestamp is unix ms.",
 			schema(map[string]any{"walletId": str, "limit": limit, "cursor": cursor}, "walletId")),
 		run: func(ctx context.Context, t *turn, in json.RawMessage) (any, error) {
 			var a struct {

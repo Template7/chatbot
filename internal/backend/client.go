@@ -24,7 +24,7 @@ type Client struct {
 	http *http.Client
 }
 
-// New returns a client for the backend at baseURL (e.g. http://localhost:18080).
+// New returns a client for the backend at baseURL (e.g. http://localhost:8080).
 func New(baseURL string, hc *http.Client) *Client {
 	if hc == nil {
 		hc = &http.Client{Timeout: 15 * time.Second}
@@ -154,7 +154,7 @@ func (c *Client) Wallets(ctx context.Context, token string) ([]Wallet, error) {
 	return r.Data, err
 }
 
-// History returns a page of a wallet's balance history, newest first.
+// History returns a page of a wallet's balance history, oldest first.
 func (c *Client) History(ctx context.Context, token, walletID, cursor string, limit int) (Page[HistoryEntry], error) {
 	q := url.Values{}
 	if cursor != "" {
