@@ -18,7 +18,7 @@ func TestClient(t *testing.T) {
 		case "/api/v1/me/wallets":
 			_, _ = w.Write([]byte(`{"code":3000,"data":[{"id":"w1","balances":[{"currency":"usd","amount":"5"}]}]}`))
 		case "/api/v1/wallets/w1/history":
-			if r.URL.Query().Get("limit") != "5" || r.URL.Query().Get("cursor") != "c1" {
+			if r.URL.Query().Get("limit") != "5" || r.URL.Query().Get("cursor") != "c1" || r.URL.Query().Get("order") != "desc" {
 				t.Errorf("query = %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(`{"data":[{"direction":"deposit","amount":"5"}],"nextCursor":"c2"}`))
