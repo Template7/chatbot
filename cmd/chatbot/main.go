@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	_ "time/tzdata" // TZ works in a container without zoneinfo files
 
 	"github.com/Template7/chatbot/internal/agent"
 	"github.com/Template7/chatbot/internal/backend"
@@ -81,7 +82,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
-		log.Info("listening", "addr", addr, "provider", provider, "model", modelName)
+		log.Info("listening", "addr", addr, "provider", provider, "model", modelName, "timezone", time.Now().Format("MST -07:00"))
 		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("serve", "err", err)
 			os.Exit(1)

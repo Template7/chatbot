@@ -253,14 +253,17 @@ func TestToolSchemasAreObjects(t *testing.T) {
 func TestRunGivesTodaysDateOnFirstMessage(t *testing.T) {
 	m := &scripted{replies: []string{reply("end_turn", text("Hi.")), reply("end_turn", text("Again."))}}
 	a := newAgent(m)
-	a.now = func() time.Time { return time.Date(2026, 12, 16, 23, 0, 0, 0, time.FixedZone("TST", 8*3600)) }
+	local := time.Local
+	time.Local = time.FixedZone("TST", 8*3600) // as with TZ=Asia/Taipei
+	t.Cleanup(func() { time.Local = local })
+	a.now = func() time.Time { return time.Date(2026, 12, 16, 23, 0, 0, 0, time.UTC) } // already the 17th in Taipei
 
 	hist, err := a.Run(context.Background(), User, "tok", backend.User{UserID: "u1"}, nil, "hello", func(Event) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, _ := json.Marshal(m.seen[0].Messages[0])
-	if !strings.Contains(string(first), "today is Wednesday, 2026-12-16 UTC") || !strings.Contains(string(first), "hello") {
+	if !strings.Contains(string(first), "today is Thursday, 2026-12-17 (time zone UTC+08:00)") || !strings.Contains(string(first), "hello") {
 		t.Fatalf("first message = %s", first)
 	}
 

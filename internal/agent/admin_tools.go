@@ -150,7 +150,7 @@ var adminTools = []tool{
 		},
 	},
 	{
-		def: def("get_wallet_history", "List balance changes of any wallet, newest first. direction is deposit, withdraw, transferIn or transferOut; timestamp is unix ms.",
+		def: def("get_wallet_history", "List balance changes of any wallet, newest first. direction is deposit, withdraw, transferIn or transferOut; timestamp is a local date and time.",
 			schema(map[string]any{"walletId": str, "limit": limit, "cursor": cursor}, "walletId")),
 		run: func(ctx context.Context, t *turn, in json.RawMessage) (any, error) {
 			var a struct {
@@ -168,7 +168,7 @@ var adminTools = []tool{
 		},
 	},
 	{
-		def: def("list_requests", "List deposit or withdraw requests from all users (or one user), newest first. Times are unix ms.",
+		def: def("list_requests", "List deposit or withdraw requests from all users (or one user), newest first. Times are local dates and times.",
 			schema(map[string]any{"kind": kindProp, "status": reqStatusProp, "userId": str, "limit": limit, "cursor": cursor}, "kind")),
 		run: func(ctx context.Context, t *turn, in json.RawMessage) (any, error) {
 			var a struct {

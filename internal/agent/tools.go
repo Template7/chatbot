@@ -178,7 +178,7 @@ var userTools = []tool{
 		},
 	},
 	{
-		def: def("get_wallet_history", "List balance changes of one of the user's wallets, newest first; follow nextCursor for older entries. direction is deposit, withdraw, transferIn or transferOut; timestamp is unix ms.",
+		def: def("get_wallet_history", "List balance changes of one of the user's wallets, newest first; follow nextCursor for older entries. direction is deposit, withdraw, transferIn or transferOut; timestamp is a local date and time.",
 			schema(map[string]any{"walletId": str, "limit": limit, "cursor": cursor}, "walletId")),
 		run: func(ctx context.Context, t *turn, in json.RawMessage) (any, error) {
 			var a struct {
@@ -196,7 +196,7 @@ var userTools = []tool{
 		},
 	},
 	{
-		def: def("list_requests", "List the user's deposit or withdraw requests, newest first. Times are unix ms.",
+		def: def("list_requests", "List the user's deposit or withdraw requests, newest first. Times are local dates and times.",
 			schema(map[string]any{
 				"kind":   map[string]any{"type": "string", "enum": []string{"deposit", "withdraw"}},
 				"status": map[string]any{"type": "string", "enum": []string{"pending", "approved", "rejected", "cancelled"}, "description": "Omit for every status."},

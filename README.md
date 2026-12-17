@@ -149,6 +149,7 @@ Google retires Gemini models for new keys while still listing them (`gemini-2.5-
 | `CHAT_RATE_PER_MINUTE` | `10` | Messages per user per minute. `0` turns the limit off. |
 | `CHAT_IDLE_MINUTES` | `60` | Forget a conversation after this long without messages. |
 | `CHAT_MAX_CONVERSATIONS` | `5` | Conversations kept per user. The oldest is dropped. |
+| `TZ` | `UTC` | Time zone for the dates the assistant shows, such as `Asia/Taipei`. Tool results carry readable local times rather than unix milliseconds, which models misread. |
 
 Model requests stream. With Claude they also cache the system prompt, tools and history, and enable server-side refusal fallbacks (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
 
