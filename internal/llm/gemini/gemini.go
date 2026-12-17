@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"google.golang.org/genai"
@@ -16,7 +17,7 @@ import (
 )
 
 // DefaultModel is used when CHAT_MODEL is empty.
-const DefaultModel = "gemini-2.5-flash"
+const DefaultModel = "gemini-3.5-flash-lite"
 
 // Model calls generateContent.
 type Model struct {
@@ -150,15 +151,46 @@ func (c *Collector) Add(chunk *genai.GenerateContentResponse) string {
 	var text strings.Builder
 	if cand.Content != nil {
 		for _, p := range cand.Content.Parts {
-			// Every part goes back on the next request as sent, thought
-			// signatures included: Gemini rejects function calls without them.
-			c.content.Parts = append(c.content.Parts, p)
+			c.addPart(p)
 			if p.Text != "" && !p.Thought {
 				text.WriteString(p.Text)
 			}
 		}
 	}
 	return text.String()
+}
+
+// plainText reports whether p is reply text and nothing else.
+func plainText(p *genai.Part) bool {
+	q := *p
+	q.Text, q.ThoughtSignature = "", nil
+	return !p.Thought && reflect.ValueOf(q).IsZero()
+}
+
+// addPart keeps the reply as Gemini sent it, thought signatures included (it
+// rejects function calls without theirs), but as parts it accepts back: streamed
+// text pieces join into one part, and a signature that arrives alone in an empty
+// text chunk goes on the part before it. An empty part is rejected
+// ("required oneof field 'data'").
+func (c *Collector) addPart(p *genai.Part) {
+	parts := c.content.Parts
+	var last *genai.Part
+	if len(parts) > 0 {
+		last = parts[len(parts)-1]
+	}
+	if plainText(p) && last != nil && plainText(last) && last.ThoughtSignature == nil {
+		last.Text += p.Text
+		last.ThoughtSignature = p.ThoughtSignature
+		return
+	}
+	if plainText(p) && p.Text == "" {
+		if last != nil && p.ThoughtSignature != nil && last.ThoughtSignature == nil {
+			last.ThoughtSignature = p.ThoughtSignature
+		}
+		return // nothing Gemini would accept back
+	}
+	cp := *p
+	c.content.Parts = append(parts, &cp)
 }
 
 // Result returns the reply.

@@ -141,8 +141,10 @@ docker run --rm -p 8090:8090 -e ANTHROPIC_API_KEY -e BACKEND_URL=http://host.doc
 | `GEMINI_API_KEY` | none | Gemini API key (Google AI Studio). Required with `CHAT_PROVIDER=gemini`; `GOOGLE_API_KEY` also works. |
 | `BACKEND_URL` | `http://localhost:8080` | Backend base URL. |
 | `LISTEN_ADDR` | `:8090` | Address to listen on. |
-| `CHAT_MODEL` | `claude-opus-5-5` / `gemini-2.5-flash` | Model, by provider. |
-| `CHAT_EFFORT` | `low` | `low` / `medium` / `high` / `xhigh` / `max`. `low` keeps chat fast and cheap. Claude: the `effort` setting. Gemini: the thinking level (`xhigh` and `max` mean `high`); Gemini 2.5 models ignore it. |
+| `CHAT_MODEL` | `claude-opus-5-5` / `gemini-3.5-flash-lite` | Model, by provider. |
+| `CHAT_EFFORT` | `low` | `low` / `medium` / `high` / `xhigh` / `max`. `low` keeps chat fast and cheap. Claude: the `effort` setting. Gemini: the thinking level (`xhigh` and `max` mean `high`); Gemini 2.x models ignore it. |
+
+Google retires Gemini models for new keys while still listing them (`gemini-2.5-flash` answers 404 "no longer available to new users"): check `CHAT_MODEL` against a live call, not only the model list. The newest Flash models can be overloaded on the free tier (503 "high demand").
 | `CHAT_MAX_STEPS` | `8` | Model calls per message (tool loop limit). |
 | `CHAT_RATE_PER_MINUTE` | `10` | Messages per user per minute. `0` turns the limit off. |
 | `CHAT_IDLE_MINUTES` | `60` | Forget a conversation after this long without messages. |
@@ -168,6 +170,8 @@ go vet ./...
 ```
 
 The tests use a scripted fake model and a fake backend, so they need no API key.
+
+`internal/agent/live_gemini_test.go` (build tag `live`) runs real Gemini turns, for both the user and the admin assistant, against the fake backend: `GEMINI_API_KEY=... go test -tags live -run Live -v ./internal/agent` (optionally with `CHAT_MODEL`). It calls the Gemini API, so it is not part of `go test ./...`.
 
 ## License
 

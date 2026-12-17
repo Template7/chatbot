@@ -11,7 +11,7 @@ import (
 )
 
 func TestConfigTools(t *testing.T) {
-	m := &Model{Model: "gemini-3-flash", Effort: "low", MaxTokens: 100}
+	m := &Model{Model: "gemini-3.5-flash-lite", Effort: "low", MaxTokens: 100}
 	cfg := m.Config(llm.Request{System: "sys", Tools: []llm.Tool{
 		{Name: "get_wallet_history", Description: "d", Properties: map[string]any{"walletId": map[string]any{"type": "string"}}, Required: []string{"walletId"}},
 		{Name: "list_wallets", Description: "d"},
@@ -58,7 +58,7 @@ func TestReplyRoundTripsWithSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contents) != 3 || contents[1].Role != "model" || string(contents[1].Parts[2].ThoughtSignature) != "SIG" {
+	if len(contents) != 3 || contents[1].Role != "model" || len(contents[1].Parts) != 2 || contents[1].Parts[0].Text != "Checking." || string(contents[1].Parts[1].ThoughtSignature) != "SIG" {
 		t.Fatalf("contents = %+v", contents)
 	}
 	b, _ := json.Marshal(contents[2])
@@ -103,5 +103,44 @@ func TestEmptyReplySkipped(t *testing.T) {
 	contents, _ := Contents([]llm.Message{{Role: llm.RoleUser, Text: "hi"}, {Role: llm.RoleAssistant, Native: &genai.Content{Role: "model"}}})
 	if len(contents) != 1 {
 		t.Fatalf("contents = %+v", contents)
+	}
+}
+
+// Streaming splits text across chunks and can send the thought signature alone
+// in a final empty-text chunk. Gemini rejects an empty part sent back, so the
+// pieces join into one part that carries the signature.
+func TestStreamedPartsMerge(t *testing.T) {
+	var col Collector
+	for _, parts := range [][]*genai.Part{
+		{{Text: "You have "}},
+		{{Text: "100 usd."}},
+		{{Text: "", ThoughtSignature: []byte("SIG")}},
+	} {
+		col.Add(&genai.GenerateContentResponse{Candidates: []*genai.Candidate{{Content: &genai.Content{Role: "model", Parts: parts}}}})
+	}
+	msg, stop, _ := col.Result()
+	c := msg.Native.(*genai.Content)
+	if stop != llm.StopEnd || len(c.Parts) != 1 || c.Parts[0].Text != "You have 100 usd." || string(c.Parts[0].ThoughtSignature) != "SIG" {
+		t.Fatalf("parts = %+v", c.Parts)
+	}
+
+	// text, then a signed function call, then more text: three parts, none empty
+	col = Collector{}
+	for _, parts := range [][]*genai.Part{
+		{{Text: "Checking."}},
+		{{FunctionCall: &genai.FunctionCall{Name: "list_wallets"}, ThoughtSignature: []byte("S1")}},
+		{{Text: ""}},
+	} {
+		col.Add(&genai.GenerateContentResponse{Candidates: []*genai.Candidate{{Content: &genai.Content{Role: "model", Parts: parts}}}})
+	}
+	msg, stop, _ = col.Result()
+	c = msg.Native.(*genai.Content)
+	if stop != llm.StopToolUse || len(c.Parts) != 2 || string(c.Parts[1].ThoughtSignature) != "S1" || string(msg.ToolCalls[0].Input) != "{}" {
+		t.Fatalf("parts = %+v calls = %+v", c.Parts, msg.ToolCalls)
+	}
+	for i, p := range c.Parts {
+		if plainText(p) && p.Text == "" {
+			t.Errorf("part %d is empty", i)
+		}
 	}
 }
