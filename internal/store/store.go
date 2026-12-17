@@ -28,6 +28,7 @@ var (
 type Conversation struct {
 	ID       string
 	UserID   string
+	Profile  string // which assistant (user or admin) the conversation belongs to
 	Messages []anthropic.BetaMessageParam
 	Updated  time.Time
 	busy     bool
@@ -55,26 +56,27 @@ func newID() string {
 }
 
 // Begin claims a conversation for one turn and returns a copy of its history.
-// An empty id starts a new conversation. Call End when the turn is over.
-func (s *Store) Begin(userID, id string) (*Conversation, error) {
+// An empty id starts a new conversation. Call End when the turn is over. A
+// conversation is found only by its owner and only in the profile it began in.
+func (s *Store) Begin(userID, profile, id string) (*Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweep()
 	if id == "" {
 		s.evict(userID)
-		c := &Conversation{ID: newID(), UserID: userID, Updated: s.now(), busy: true}
+		c := &Conversation{ID: newID(), UserID: userID, Profile: profile, Updated: s.now(), busy: true}
 		s.convs[c.ID] = c
-		return &Conversation{ID: c.ID, UserID: userID}, nil
+		return &Conversation{ID: c.ID, UserID: userID, Profile: profile}, nil
 	}
 	c, ok := s.convs[id]
-	if !ok || c.UserID != userID {
+	if !ok || c.UserID != userID || c.Profile != profile {
 		return nil, ErrNotFound
 	}
 	if c.busy {
 		return nil, ErrBusy
 	}
 	c.busy = true
-	return &Conversation{ID: c.ID, UserID: c.UserID, Messages: append([]anthropic.BetaMessageParam(nil), c.Messages...)}, nil
+	return &Conversation{ID: c.ID, UserID: c.UserID, Profile: c.Profile, Messages: append([]anthropic.BetaMessageParam(nil), c.Messages...)}, nil
 }
 
 // End releases the conversation. When messages is non-nil it replaces the history.

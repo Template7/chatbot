@@ -14,11 +14,20 @@ import (
 	"github.com/Template7/chatbot/internal/backend"
 )
 
-// Backend is the part of the backend API the tools use.
+// Backend is the part of the backend API the tools use. Every call carries the
+// caller's own token; the backend decides what it may see and do.
 type Backend interface {
 	Wallets(ctx context.Context, token string) ([]backend.Wallet, error)
 	History(ctx context.Context, token, walletID, cursor string, limit int) (backend.Page[backend.HistoryEntry], error)
 	Requests(ctx context.Context, token, kind, status, cursor string, limit int) (backend.Page[backend.WalletRequest], error)
+
+	DashboardSummary(ctx context.Context, token string) (json.RawMessage, error)
+	DashboardActivity(ctx context.Context, token string, days int) (json.RawMessage, error)
+	Users(ctx context.Context, token, cursor string, limit int) (backend.Page[backend.AdminUser], error)
+	UserWallets(ctx context.Context, token, userID string) ([]backend.Wallet, error)
+	AnyHistory(ctx context.Context, token, walletID, cursor string, limit int) (backend.Page[backend.HistoryEntry], error)
+	AllRequests(ctx context.Context, token, kind, status, userID, cursor string, limit int) (backend.Page[backend.AdminWalletRequest], error)
+	AuditLog(ctx context.Context, token, actorID, targetID, cursor string, limit int) (backend.Page[backend.AuditEntry], error)
 }
 
 // minorUnits mirrors the backend's currency rules (decimal places per currency).
@@ -29,18 +38,28 @@ var maxAmount = decimal.New(1, 11)
 // Currencies lists the supported currency codes.
 var Currencies = []string{"usd", "ntd", "jpy", "cny"}
 
-// Draft is a money action the model proposes. The chatbot never runs it: the
-// app shows it to the user, and only the user's own confirmation sends the real
-// request to the backend.
+// Draft is an action the model proposes. The chatbot never runs it: the app
+// shows it, and only the person's own confirmation sends the real request.
+//
+// User drafts: transfer, deposit, withdraw. Admin drafts: approve and reject (a
+// deposit or withdraw request, see RequestKind) and status (an account status).
 type Draft struct {
 	ID           string `json:"id"`
-	Kind         string `json:"kind"` // transfer, deposit or withdraw
+	Kind         string `json:"kind"`
 	FromWalletID string `json:"fromWalletId,omitempty"`
 	ToWalletID   string `json:"toWalletId,omitempty"`
 	WalletID     string `json:"walletId,omitempty"`
-	Currency     string `json:"currency"`
-	Amount       string `json:"amount"`
+	Currency     string `json:"currency,omitempty"`
+	Amount       string `json:"amount,omitempty"`
 	Note         string `json:"note,omitempty"`
+
+	RequestKind string `json:"requestKind,omitempty"` // deposit or withdraw
+	RequestID   string `json:"requestId,omitempty"`
+	UserID      string `json:"userId,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Status      string `json:"status,omitempty"`         // the new account status
+	OldStatus   string `json:"previousStatus,omitempty"` // the account status now
+	Reason      string `json:"reason,omitempty"`         // shown to the user on a rejection
 }
 
 // toolError is a problem the model should see and can fix (bad input, unknown
@@ -151,7 +170,7 @@ func checkNote(n string) error {
 	return nil
 }
 
-var tools = []tool{
+var userTools = []tool{
 	{
 		def: def("list_wallets", "List the user's wallets and the balance held in each currency.", schema(map[string]any{})),
 		run: func(ctx context.Context, t *turn, in json.RawMessage) (any, error) {
@@ -277,14 +296,6 @@ func walletRequestTool(kind, desc string) tool {
 			return t.draft(Draft{Kind: kind, WalletID: a.WalletID, Currency: a.Currency, Amount: d.String(), Note: a.Note}), nil
 		},
 	}
-}
-
-func toolByName(name string) (tool, bool) {
-	i := slices.IndexFunc(tools, func(t tool) bool { return t.def.Name == name })
-	if i < 0 {
-		return tool{}, false
-	}
-	return tools[i], true
 }
 
 // errorText is what the model sees for a failed tool call.

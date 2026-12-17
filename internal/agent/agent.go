@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
+
+	"github.com/Template7/chatbot/internal/backend"
 )
 
 // Event is something the client should see while a turn runs.
@@ -76,7 +79,29 @@ func hasToolUse(m *anthropic.BetaMessage) bool {
 type turn struct {
 	backend Backend
 	token   string
+	me      backend.User
 	emit    func(Event)
+}
+
+// Profile is a set of tools and instructions: one for users, one for admins.
+type Profile struct {
+	Name   string
+	system string
+	tools  []tool
+}
+
+// User is the end-user assistant. Admin is the admin console assistant.
+var (
+	User  = Profile{Name: "user", system: userPrompt, tools: userTools}
+	Admin = Profile{Name: "admin", system: adminPrompt, tools: adminTools}
+)
+
+func (p Profile) tool(name string) (tool, bool) {
+	i := slices.IndexFunc(p.tools, func(t tool) bool { return t.def.Name == name })
+	if i < 0 {
+		return tool{}, false
+	}
+	return p.tools[i], true
 }
 
 func (t *turn) draft(d Draft) Draft {
@@ -87,16 +112,16 @@ func (t *turn) draft(d Draft) Draft {
 	return d
 }
 
-func (a *Agent) params(history []anthropic.BetaMessageParam) anthropic.BetaMessageNewParams {
-	ts := make([]anthropic.BetaToolUnionParam, len(tools))
-	for i := range tools {
-		d := tools[i].def
+func (a *Agent) params(p Profile, history []anthropic.BetaMessageParam) anthropic.BetaMessageNewParams {
+	ts := make([]anthropic.BetaToolUnionParam, len(p.tools))
+	for i := range p.tools {
+		d := p.tools[i].def
 		ts[i] = anthropic.BetaToolUnionParam{OfTool: &d}
 	}
 	return anthropic.BetaMessageNewParams{
 		Model:     anthropic.Model(a.cfg.Model),
 		MaxTokens: a.cfg.MaxTokens,
-		System:    []anthropic.BetaTextBlockParam{{Text: systemPrompt}},
+		System:    []anthropic.BetaTextBlockParam{{Text: p.system}},
 		Tools:     ts,
 		Messages:  history,
 		// Caches tools + system + history up to the last message.
@@ -111,8 +136,8 @@ func (a *Agent) params(history []anthropic.BetaMessageParam) anthropic.BetaMessa
 // Run answers one user message. history is the conversation so far and is not
 // modified; the returned slice is the history including this turn. On error the
 // returned history is nil and the conversation should be left as it was.
-func (a *Agent) Run(ctx context.Context, token string, history []anthropic.BetaMessageParam, message string, emit func(Event)) ([]anthropic.BetaMessageParam, error) {
-	t := &turn{backend: a.backend, token: token, emit: emit}
+func (a *Agent) Run(ctx context.Context, p Profile, token string, me backend.User, history []anthropic.BetaMessageParam, message string, emit func(Event)) ([]anthropic.BetaMessageParam, error) {
+	t := &turn{backend: a.backend, token: token, me: me, emit: emit}
 	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(message)}
 	if len(history) == 0 {
 		// the model has no clock: give it today's date for "yesterday", "last week"
@@ -121,7 +146,7 @@ func (a *Agent) Run(ctx context.Context, token string, history []anthropic.BetaM
 	msgs := append(append([]anthropic.BetaMessageParam(nil), history...), anthropic.NewBetaUserMessage(blocks...))
 
 	for range a.cfg.MaxSteps {
-		resp, err := a.model.Stream(ctx, a.params(msgs), func(s string) { emit(Event{Type: "text", Text: s}) })
+		resp, err := a.model.Stream(ctx, a.params(p, msgs), func(s string) { emit(Event{Type: "text", Text: s}) })
 		if err != nil {
 			return nil, err
 		}
@@ -148,15 +173,15 @@ func (a *Agent) Run(ctx context.Context, token string, history []anthropic.BetaM
 			if !ok {
 				continue
 			}
-			results = append(results, a.call(ctx, t, use))
+			results = append(results, a.call(ctx, p, t, use))
 		}
 		msgs = append(msgs, anthropic.NewBetaUserMessage(results...))
 	}
 	return nil, ErrTooManySteps
 }
 
-func (a *Agent) call(ctx context.Context, t *turn, use anthropic.BetaToolUseBlock) anthropic.BetaContentBlockParamUnion {
-	tl, ok := toolByName(use.Name)
+func (a *Agent) call(ctx context.Context, p Profile, t *turn, use anthropic.BetaToolUseBlock) anthropic.BetaContentBlockParamUnion {
+	tl, ok := p.tool(use.Name)
 	if !ok {
 		return anthropic.NewBetaToolResultBlock(use.ID, fmt.Sprintf("unknown tool %q", use.Name), true)
 	}

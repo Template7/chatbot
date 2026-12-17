@@ -1,6 +1,9 @@
 # Template7 Chatbot
 
-The in-app AI assistant for [Template7](https://github.com/Template7). It answers questions about the signed-in user's wallets, history and deposit/withdraw requests, and it prepares transfers and requests for the user to confirm. It runs on Claude (`claude-opus-5-5` by default) through the Anthropic Go SDK.
+The in-app AI assistant for [Template7](https://github.com/Template7). It has two profiles:
+
+- **User** (`/chat/v1/messages`): answers questions about the signed-in user's wallets, history and deposit/withdraw requests, and prepares transfers and requests for the user to confirm.
+- **Admin** (`/chat/v1/admin/messages`, admins only): answers questions about the dashboard, users, any wallet, requests and the audit log, and prepares approvals, rejections and account-status changes for the admin to confirm. It runs on Claude (`claude-opus-5-5` by default) through the Anthropic Go SDK.
 
 ```
 browser ──/chat──▶ chatbot ──▶ Claude API
@@ -12,8 +15,12 @@ browser ──/chat──▶ chatbot ──▶ Claude API
 ## Safety model
 
 - **No privileges of its own.** The chatbot has no database or admin credentials. Every backend call carries the end user's own access token, so the assistant can only see what that user can see in the app.
-- **It never moves money.** The model reads data and *drafts* actions. A draft is streamed to the app, which shows it with Confirm and Discard buttons. Only the user's confirmation sends the real request, from the app, with an idempotency key.
-- **Drafts are checked before they're shown.** The wallet must belong to the user, the currency must be supported, the amount must follow the backend's rules (decimal places per currency, upper limit), and transfers and withdrawals must be covered by the balance. Bad drafts go back to the model as errors, so it can fix them or ask the user.
+- **It never changes anything itself.** The model reads data and *drafts* actions. A draft is streamed to the app, which shows it with Confirm and Discard buttons. Only the user's confirmation sends the real request, from the app, with an idempotency key.
+- **Drafts are checked before they're shown.**
+  - User drafts: the wallet must belong to the user, the currency must be supported, the amount must follow the backend's rules (decimal places per currency, upper limit), and transfers and withdrawals must be covered by the balance.
+  - Admin drafts: the request must still be pending, a rejection needs a reason, the user must exist and not already have that status, and admins can't change their own status.
+  - A bad draft goes back to the model as an error, so it can fix it or ask.
+- **Admin mode is admin-only.** The admin route refuses non-admins, and the backend checks the admin's token on every call anyway. A conversation belongs to one user and one profile.
 - **Limits.** Each message is capped at 4,000 characters, each user is rate limited, each turn is capped at 8 model calls, and each conversation handles one message at a time.
 
 ## API
@@ -56,6 +63,16 @@ Errors before the stream starts are JSON `{"error": "..."}`, with one of these s
 | 429 | Rate limited. |
 | 502 | Backend unreachable. |
 
+### `POST /chat/v1/admin/messages`
+
+The same request and stream for the admin console. It returns `403` unless the token belongs to an admin. Admin `draft` events have one of these kinds:
+
+| `kind` | fields | what the console sends on Confirm |
+|---|---|---|
+| `approve` | `requestKind`, `requestId`, `userId`, `username`, `walletId`, `currency`, `amount`, `note` | `POST /admin/v1/{requestKind}-requests/{requestId}/approve` |
+| `reject` | the same fields, plus `reason` | `POST /admin/v1/{requestKind}-requests/{requestId}/reject` `{reason}` |
+| `status` | `userId`, `username`, `status`, `previousStatus` | `PUT /admin/v1/users/{userId}/status` `{status}` |
+
 ### `DELETE /chat/v1/conversations/{id}`
 
 Forgets a conversation. Returns `204`.
@@ -66,12 +83,24 @@ Liveness and readiness. They always return `200`.
 
 ## Tools the model has
 
+User profile:
+
 | tool | backend call |
 |---|---|
 | `list_wallets` | `GET /api/v1/me/wallets` |
 | `get_wallet_history` | `GET /api/v1/wallets/{id}/history` |
 | `list_requests` | `GET /api/v1/me/{deposit,withdraw}-requests` |
 | `draft_transfer`, `draft_deposit_request`, `draft_withdraw_request` | checks only (`GET /api/v1/me/wallets`); nothing is sent |
+
+Admin profile:
+
+| tool | backend call |
+|---|---|
+| `dashboard_summary`, `dashboard_activity` | `GET /admin/v1/dashboard/summary`, `/activity` |
+| `find_users` | `GET /admin/v1/users`, paged through and filtered by username, nickname or email (up to 2,000 users) |
+| `get_user_wallets`, `get_wallet_history` | `GET /admin/v1/users/{id}/wallets`, `/admin/v1/wallets/{id}/history` |
+| `list_requests`, `audit_log` | `GET /admin/v1/{deposit,withdraw}-requests`, `/admin/v1/audit-log` |
+| `draft_review_request`, `draft_set_user_status` | checks only; nothing is sent |
 
 Tools are declared with `strict: true`, and their input is decoded strictly (unknown fields are rejected).
 

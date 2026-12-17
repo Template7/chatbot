@@ -19,11 +19,15 @@ import (
 	"github.com/Template7/chatbot/internal/store"
 )
 
-type users map[string]string // token -> userId
+type users map[string]string // token -> userId; "root" is an admin
 
 func (u users) Me(_ context.Context, token string) (backend.User, error) {
 	if id, ok := u[token]; ok {
-		return backend.User{UserID: id}, nil
+		role := "user"
+		if id == "root" {
+			role = "admin"
+		}
+		return backend.User{UserID: id, Role: role}, nil
 	}
 	return backend.User{}, &backend.Error{Status: http.StatusUnauthorized}
 }
@@ -31,8 +35,8 @@ func (u users) Me(_ context.Context, token string) (backend.User, error) {
 // echo replies with the number of messages it was given.
 type echo struct{}
 
-func (echo) Run(_ context.Context, _ string, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
-	emit(agent.Event{Type: "text", Text: msg})
+func (echo) Run(_ context.Context, p agent.Profile, _ string, _ backend.User, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
+	emit(agent.Event{Type: "text", Text: p.Name + ":" + msg})
 	return append(h, anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(msg))), nil
 }
 
@@ -43,7 +47,12 @@ type event struct {
 
 func post(t *testing.T, h http.Handler, token, body string) (int, []event) {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodPost, "/chat/v1/messages", strings.NewReader(body))
+	return postTo(t, h, "/chat/v1/messages", token, body)
+}
+
+func postTo(t *testing.T, h http.Handler, path, token, body string) (int, []event) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -66,7 +75,7 @@ func post(t *testing.T, h http.Handler, token, body string) (int, []event) {
 }
 
 func newServer(perMinute int) http.Handler {
-	return New(users{"a": "alice", "b": "bob"}, echo{}, store.New(time.Hour, 5), perMinute, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler()
+	return New(users{"a": "alice", "b": "bob", "r": "root"}, echo{}, store.New(time.Hour, 5), perMinute, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler()
 }
 
 func TestConversationFlow(t *testing.T) {
@@ -127,12 +136,12 @@ func TestRateLimit(t *testing.T) {
 // panicOnce panics on its first turn, then echoes.
 type panicOnce struct{ done bool }
 
-func (p *panicOnce) Run(ctx context.Context, tok string, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
+func (p *panicOnce) Run(ctx context.Context, pr agent.Profile, tok string, me backend.User, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
 	if !p.done {
 		p.done = true
 		panic("tool blew up")
 	}
-	return echo{}.Run(ctx, tok, h, msg, emit)
+	return echo{}.Run(ctx, pr, tok, me, h, msg, emit)
 }
 
 func TestPanicReleasesConversation(t *testing.T) {
@@ -155,5 +164,21 @@ func TestPanicReleasesConversation(t *testing.T) {
 	// the conversation must not stay busy (409)
 	if code, _ := post(t, h, "a", `{"conversationId":"`+id+`","message":"again"}`); code != 200 {
 		t.Fatalf("after a panic: %d, want 200", code)
+	}
+}
+
+func TestAdminRoute(t *testing.T) {
+	h := newServer(0)
+	if code, _ := postTo(t, h, "/chat/v1/admin/messages", "a", `{"message":"hi"}`); code != 403 {
+		t.Fatalf("non-admin: %d", code)
+	}
+	code, evs := postTo(t, h, "/chat/v1/admin/messages", "r", `{"message":"hi"}`)
+	if code != 200 || evs[1].data["text"] != "admin:hi" {
+		t.Fatalf("admin: %d %+v", code, evs)
+	}
+	// an admin conversation can't be continued through the user route
+	id := evs[0].data["conversationId"].(string)
+	if code, _ := post(t, h, "r", `{"conversationId":"`+id+`","message":"x"}`); code != 404 {
+		t.Fatalf("cross-profile: %d", code)
 	}
 }
