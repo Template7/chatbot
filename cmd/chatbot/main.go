@@ -38,7 +38,7 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(log)
 
-	be := backend.New(env("BACKEND_URL", "http://localhost:18080"), nil)
+	be := backend.New(env("BACKEND_URL", "http://localhost:8080"), nil)
 	// The client reads ANTHROPIC_API_KEY (or an `ant auth login` profile).
 	a := agent.New(agent.Claude{Client: anthropic.NewClient()}, be, agent.Config{
 		Model:    env("CHAT_MODEL", "claude-opus-5-5"),
@@ -49,7 +49,9 @@ func main() {
 	srv := server.New(be, a, st, envInt("CHAT_RATE_PER_MINUTE", 10), log)
 
 	addr := env("LISTEN_ADDR", ":8090")
-	hs := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	// no WriteTimeout: answers stream for up to the turn timeout
+	hs := &http.Server{Addr: addr, Handler: srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -1,7 +1,8 @@
 package agent
 
-// userPrompt and adminPrompt are fixed text so the tools + system prefix stays cacheable.
-// Anything per-user (name, date) goes in the conversation, not here.
+// userPrompt and adminPrompt are fixed text so the tools + system prefix stays
+// cacheable. Anything per-conversation (today's date) goes before the first user
+// message, not here: see contextNote.
 const userPrompt = `You are the in-app assistant of Template7, a multi-currency wallet app. You help the signed-in user understand their wallets, balances, history and deposit/withdraw requests, and you prepare money actions for them.
 
 What you can do:

@@ -106,7 +106,7 @@ Tools are declared with `strict: true`, and their input is decoded strictly (unk
 
 ## Run locally
 
-You need Go 1.27 and a running backend (see the backend README; it listens on `localhost:18080` by default).
+You need Go 1.27 and a running backend (see the backend README; it listens on `localhost:8080` by default).
 
 ```sh
 ant auth login            # or: export ANTHROPIC_API_KEY=...
@@ -116,7 +116,7 @@ go run ./cmd/chatbot      # listens on :8090
 Try it with a user token:
 
 ```sh
-TOKEN=$(curl -s localhost:18080/api/v1/login/native -H 'content-type: application/json' \
+TOKEN=$(curl -s localhost:8080/api/v1/login/native -H 'content-type: application/json' \
   -d '{"username":"<user>","password":"<password>"}' | jq -r .data.accessToken)
 curl -N localhost:8090/chat/v1/messages -H "Authorization: Bearer $TOKEN" \
   -d '{"message":"What wallets do I have?"}'
@@ -126,7 +126,7 @@ Docker:
 
 ```sh
 docker build -t template7-chatbot .
-docker run --rm -p 8090:8090 -e ANTHROPIC_API_KEY -e BACKEND_URL=http://host.docker.internal:18080 template7-chatbot
+docker run --rm -p 8090:8090 -e ANTHROPIC_API_KEY -e BACKEND_URL=http://host.docker.internal:8080 template7-chatbot
 ```
 
 ## Configuration
@@ -134,7 +134,7 @@ docker run --rm -p 8090:8090 -e ANTHROPIC_API_KEY -e BACKEND_URL=http://host.doc
 | env | default | |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | none | API key. Not needed after `ant auth login` on a dev machine. |
-| `BACKEND_URL` | `http://localhost:18080` | Backend base URL. |
+| `BACKEND_URL` | `http://localhost:8080` | Backend base URL. |
 | `LISTEN_ADDR` | `:8090` | Address to listen on. |
 | `CHAT_MODEL` | `claude-opus-5-5` | Claude model. |
 | `CHAT_EFFORT` | `low` | `low` / `medium` / `high` / `xhigh` / `max`. `low` keeps chat fast and cheap. |

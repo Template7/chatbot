@@ -163,8 +163,11 @@ func (s *Server) turn(p agent.Profile, w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
 	start := time.Now()
-	history, err := s.agent.Run(ctx, p, token, user, conv.Messages, req.Message, func(e agent.Event) { sse.send(e.Type, e) })
-	s.store.End(conv.ID, history) // nil on error: the failed turn is dropped
+	// deferred, so a panic in the turn can't leave the conversation busy for good;
+	// history stays nil on error or panic: the failed turn is dropped
+	var history []anthropic.BetaMessageParam
+	defer func() { s.store.End(conv.ID, history) }()
+	history, err = s.agent.Run(ctx, p, token, user, conv.Messages, req.Message, func(e agent.Event) { sse.send(e.Type, e) })
 	if err != nil {
 		s.log.WarnContext(ctx, "turn failed", "user", user.UserID, "conversation", conv.ID, "err", err)
 		sse.send("error", apiError{userMessage(err)})

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 
@@ -251,6 +252,29 @@ func TestToolSchemasAreStrict(t *testing.T) {
 		if !d.Strict || !d.Eager || d.Schema.AP == nil || *d.Schema.AP {
 			t.Errorf("%s: %s", tl.def.Name, b)
 		}
+	}
+}
+
+func TestRunGivesTodaysDateOnFirstMessage(t *testing.T) {
+	m := &scripted{replies: []string{reply("end_turn", text("Hi.")), reply("end_turn", text("Again."))}}
+	a := newAgent(m)
+	a.now = func() time.Time { return time.Date(2026, 12, 16, 23, 0, 0, 0, time.FixedZone("TST", 8*3600)) }
+
+	hist, err := a.Run(context.Background(), User, "tok", backend.User{UserID: "u1"}, nil, "hello", func(Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := json.Marshal(m.seen[0].Messages[0])
+	if !strings.Contains(string(first), "today is Wednesday, 2026-12-16 UTC") || !strings.Contains(string(first), "hello") {
+		t.Fatalf("first message = %s", first)
+	}
+
+	if _, err := a.Run(context.Background(), User, "tok", backend.User{UserID: "u1"}, hist, "more", func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	later, _ := json.Marshal(m.seen[1].Messages[len(m.seen[1].Messages)-1])
+	if strings.Contains(string(later), "today is") {
+		t.Fatalf("date repeated on a later message: %s", later)
 	}
 }
 
