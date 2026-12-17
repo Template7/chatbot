@@ -1,10 +1,12 @@
 # keep the Go version in sync with .github/workflows/ci.yaml
-FROM golang:1.27.5-alpine AS builder
+# build on the runner's own platform and cross-compile: no emulated Go build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/chatbot ./cmd/chatbot
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/chatbot ./cmd/chatbot
 
 FROM alpine:3.25
 # CA certificates for api.anthropic.com
