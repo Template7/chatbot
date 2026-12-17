@@ -1,6 +1,7 @@
 // Package server is the chatbot's HTTP API.
 //
 //	POST   /chat/v1/messages                 {"conversationId"?: "...", "message": "..."} -> text/event-stream
+//	POST   /chat/v1/admin/messages           the same, for the admin console (admins only)
 //	DELETE /chat/v1/conversations/{id}
 //	GET    /healthz, /readyz
 //
@@ -36,7 +37,7 @@ type Users interface {
 
 // Runner answers a message (agent.Agent).
 type Runner interface {
-	Run(ctx context.Context, token string, history []anthropic.BetaMessageParam, message string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error)
+	Run(ctx context.Context, p agent.Profile, token string, me backend.User, history []anthropic.BetaMessageParam, message string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error)
 }
 
 // Server serves the chat API.
@@ -59,7 +60,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", ok)
 	mux.HandleFunc("GET /readyz", ok)
-	mux.HandleFunc("POST /chat/v1/messages", s.postMessage)
+	mux.HandleFunc("POST /chat/v1/messages", s.postMessage(agent.User))
+	mux.HandleFunc("POST /chat/v1/admin/messages", s.postMessage(agent.Admin))
 	mux.HandleFunc("DELETE /chat/v1/conversations/{id}", s.deleteConversation)
 	return mux
 }
@@ -109,7 +111,11 @@ type messageReq struct {
 	Message        string `json:"message"`
 }
 
-func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) postMessage(p agent.Profile) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.turn(p, w, r) }
+}
+
+func (s *Server) turn(p agent.Profile, w http.ResponseWriter, r *http.Request) {
 	var req messageReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{"invalid JSON body"})
@@ -124,11 +130,16 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	if !okAuth {
 		return
 	}
+	// the backend checks every admin call too; this just refuses early and clearly
+	if p.Name == agent.Admin.Name && user.Role != "admin" {
+		writeJSON(w, http.StatusForbidden, apiError{"the admin assistant is for admins only"})
+		return
+	}
 	if !s.limiter.allow(user.UserID) {
 		writeJSON(w, http.StatusTooManyRequests, apiError{"too many messages; wait a minute"})
 		return
 	}
-	conv, err := s.store.Begin(user.UserID, req.ConversationID)
+	conv, err := s.store.Begin(user.UserID, p.Name, req.ConversationID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, apiError{"conversation not found; start a new one"})
@@ -152,14 +163,14 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
 	start := time.Now()
-	history, err := s.agent.Run(ctx, token, conv.Messages, req.Message, func(e agent.Event) { sse.send(e.Type, e) })
+	history, err := s.agent.Run(ctx, p, token, user, conv.Messages, req.Message, func(e agent.Event) { sse.send(e.Type, e) })
 	s.store.End(conv.ID, history) // nil on error: the failed turn is dropped
 	if err != nil {
 		s.log.WarnContext(ctx, "turn failed", "user", user.UserID, "conversation", conv.ID, "err", err)
 		sse.send("error", apiError{userMessage(err)})
 		return
 	}
-	s.log.InfoContext(ctx, "turn", "user", user.UserID, "conversation", conv.ID, "ms", time.Since(start).Milliseconds())
+	s.log.InfoContext(ctx, "turn", "profile", p.Name, "user", user.UserID, "conversation", conv.ID, "ms", time.Since(start).Milliseconds())
 	sse.send("done", struct{}{})
 }
 

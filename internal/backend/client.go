@@ -186,3 +186,94 @@ func (c *Client) Requests(ctx context.Context, token, kind, status, cursor strin
 	r, err := get[[]WalletRequest](ctx, c, token, "/api/v1/me/"+kind+"-requests", q)
 	return Page[WalletRequest]{Items: r.Data, NextCursor: r.NextCursor}, err
 }
+
+// ---- admin API (the token must belong to an admin; the backend checks every call) ----
+
+// AdminUser is a user as the admin API lists them.
+type AdminUser struct {
+	UserID    string `json:"userId"`
+	Username  string `json:"username"`
+	Nickname  string `json:"nickname,omitempty"`
+	Email     string `json:"email,omitempty"`
+	Role      string `json:"role"`
+	Status    string `json:"status"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// AdminWalletRequest is a deposit or withdraw request as admins see it.
+type AdminWalletRequest struct {
+	WalletRequest
+	UserID     string `json:"userId"`
+	ReviewedBy string `json:"reviewedBy,omitempty"`
+}
+
+// AuditEntry is one admin action.
+type AuditEntry struct {
+	ID        int64          `json:"id"`
+	Action    string         `json:"action"`
+	ActorID   string         `json:"actorId"`
+	TargetID  string         `json:"targetId"`
+	Detail    map[string]any `json:"detail,omitempty"`
+	CreatedAt int64          `json:"createdAt"`
+}
+
+func pageQuery(cursor string, limit int, kv ...string) url.Values {
+	q := url.Values{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		if kv[i+1] != "" {
+			q.Set(kv[i], kv[i+1])
+		}
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	return q
+}
+
+// DashboardSummary returns the admin dashboard totals as the backend sends them.
+func (c *Client) DashboardSummary(ctx context.Context, token string) (json.RawMessage, error) {
+	r, err := get[json.RawMessage](ctx, c, token, "/admin/v1/dashboard/summary", nil)
+	return r.Data, err
+}
+
+// DashboardActivity returns per-day activity for the last days days, oldest first.
+func (c *Client) DashboardActivity(ctx context.Context, token string, days int) (json.RawMessage, error) {
+	r, err := get[json.RawMessage](ctx, c, token, "/admin/v1/dashboard/activity", pageQuery("", 0, "days", strconv.Itoa(days)))
+	return r.Data, err
+}
+
+// Users returns one page of users.
+func (c *Client) Users(ctx context.Context, token, cursor string, limit int) (Page[AdminUser], error) {
+	r, err := get[[]AdminUser](ctx, c, token, "/admin/v1/users", pageQuery(cursor, limit))
+	return Page[AdminUser]{Items: r.Data, NextCursor: r.NextCursor}, err
+}
+
+// UserWallets returns any user's wallets.
+func (c *Client) UserWallets(ctx context.Context, token, userID string) ([]Wallet, error) {
+	r, err := get[[]Wallet](ctx, c, token, "/admin/v1/users/"+url.PathEscape(userID)+"/wallets", nil)
+	return r.Data, err
+}
+
+// AnyHistory returns a page of any wallet's history.
+func (c *Client) AnyHistory(ctx context.Context, token, walletID, cursor string, limit int) (Page[HistoryEntry], error) {
+	r, err := get[[]HistoryEntry](ctx, c, token, "/admin/v1/wallets/"+url.PathEscape(walletID)+"/history", pageQuery(cursor, limit))
+	return Page[HistoryEntry]{Items: r.Data, NextCursor: r.NextCursor}, err
+}
+
+// AllRequests lists every user's deposit or withdraw requests, newest first.
+func (c *Client) AllRequests(ctx context.Context, token, kind, status, userID, cursor string, limit int) (Page[AdminWalletRequest], error) {
+	if kind != "deposit" && kind != "withdraw" {
+		return Page[AdminWalletRequest]{}, fmt.Errorf("unknown request kind %q", kind)
+	}
+	r, err := get[[]AdminWalletRequest](ctx, c, token, "/admin/v1/"+kind+"-requests", pageQuery(cursor, limit, "status", status, "userId", userID))
+	return Page[AdminWalletRequest]{Items: r.Data, NextCursor: r.NextCursor}, err
+}
+
+// AuditLog lists admin actions, newest first.
+func (c *Client) AuditLog(ctx context.Context, token, actorID, targetID, cursor string, limit int) (Page[AuditEntry], error) {
+	r, err := get[[]AuditEntry](ctx, c, token, "/admin/v1/audit-log", pageQuery(cursor, limit, "actorId", actorID, "targetId", targetID))
+	return Page[AuditEntry]{Items: r.Data, NextCursor: r.NextCursor}, err
+}
