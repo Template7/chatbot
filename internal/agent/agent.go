@@ -173,5 +173,5 @@ func (a *Agent) call(ctx context.Context, p Profile, t *turn, call llm.ToolCall)
 // contextNote is the per-conversation context put before the first message; the
 // system prompt stays fixed so it can be cached.
 func contextNote(now time.Time) string {
-	return "(Context from the app, not from the user: today is " + now.UTC().Format("Monday, 2006-01-02") + " UTC.)"
+	return "(Context from the app, not from the user: today is " + now.Local().Format("Monday, 2006-01-02 (time zone UTC-07:00)") + ".)"
 }

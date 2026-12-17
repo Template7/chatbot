@@ -119,7 +119,7 @@ type HistoryEntry struct {
 	BalanceBefore string `json:"balanceBefore"`
 	BalanceAfter  string `json:"balanceAfter"`
 	Note          string `json:"note,omitempty"`
-	Timestamp     int64  `json:"timestamp"`
+	Timestamp     Time   `json:"timestamp"`
 }
 
 // WalletRequest is a deposit or withdraw request the user made.
@@ -132,8 +132,8 @@ type WalletRequest struct {
 	Status     string `json:"status"`
 	Note       string `json:"note,omitempty"`
 	ReviewNote string `json:"reviewNote,omitempty"`
-	CreatedAt  int64  `json:"createdAt"`
-	ReviewedAt int64  `json:"reviewedAt,omitempty"`
+	CreatedAt  Time   `json:"createdAt"`
+	ReviewedAt Time   `json:"reviewedAt,omitempty"`
 }
 
 // Page is one page of a list and the cursor for the next one ("" on the last).
@@ -198,7 +198,7 @@ type AdminUser struct {
 	Email     string `json:"email,omitempty"`
 	Role      string `json:"role"`
 	Status    string `json:"status"`
-	CreatedAt int64  `json:"createdAt"`
+	CreatedAt Time   `json:"createdAt"`
 }
 
 // AdminWalletRequest is a deposit or withdraw request as admins see it.
@@ -215,7 +215,7 @@ type AuditEntry struct {
 	ActorID   string         `json:"actorId"`
 	TargetID  string         `json:"targetId"`
 	Detail    map[string]any `json:"detail,omitempty"`
-	CreatedAt int64          `json:"createdAt"`
+	CreatedAt Time           `json:"createdAt"`
 }
 
 func pageQuery(cursor string, limit int, kv ...string) url.Values {
