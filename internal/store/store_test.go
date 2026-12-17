@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/Template7/chatbot/internal/llm"
 )
 
 func TestBusyAndExpiry(t *testing.T) {
@@ -19,7 +19,7 @@ func TestBusyAndExpiry(t *testing.T) {
 	if _, err := s.Begin("u", "user", c.ID); err != ErrBusy {
 		t.Fatalf("want busy, got %v", err)
 	}
-	s.End(c.ID, []anthropic.BetaMessageParam{anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock("hi"))})
+	s.End(c.ID, []llm.Message{{Role: llm.RoleUser, Text: "hi"}})
 	c2, err := s.Begin("u", "user", c.ID)
 	if err != nil || len(c2.Messages) != 1 {
 		t.Fatalf("resume: %v %d", err, len(c2.Messages))

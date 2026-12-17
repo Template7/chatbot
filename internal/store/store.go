@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/Template7/chatbot/internal/llm"
 )
 
 var (
@@ -29,7 +29,7 @@ type Conversation struct {
 	ID       string
 	UserID   string
 	Profile  string // which assistant (user or admin) the conversation belongs to
-	Messages []anthropic.BetaMessageParam
+	Messages []llm.Message
 	Updated  time.Time
 	busy     bool
 }
@@ -76,11 +76,11 @@ func (s *Store) Begin(userID, profile, id string) (*Conversation, error) {
 		return nil, ErrBusy
 	}
 	c.busy = true
-	return &Conversation{ID: c.ID, UserID: c.UserID, Profile: c.Profile, Messages: append([]anthropic.BetaMessageParam(nil), c.Messages...)}, nil
+	return &Conversation{ID: c.ID, UserID: c.UserID, Profile: c.Profile, Messages: append([]llm.Message(nil), c.Messages...)}, nil
 }
 
 // End releases the conversation. When messages is non-nil it replaces the history.
-func (s *Store) End(id string, messages []anthropic.BetaMessageParam) {
+func (s *Store) End(id string, messages []llm.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.convs[id]

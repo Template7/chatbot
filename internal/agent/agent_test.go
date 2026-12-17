@@ -11,6 +11,9 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 
+	"github.com/Template7/chatbot/internal/llm"
+	"github.com/Template7/chatbot/internal/llm/claude"
+
 	"github.com/Template7/chatbot/internal/backend"
 )
 
@@ -70,24 +73,24 @@ func (f fakeBackend) AuditLog(context.Context, string, string, string, string, i
 	return backend.Page[backend.AuditEntry]{}, nil
 }
 
-// scripted returns canned replies and records each request.
+// scripted returns canned replies (Messages API JSON, converted by the Claude
+// provider) and records each request.
 type scripted struct {
 	replies []string
-	seen    []anthropic.BetaMessageNewParams
+	seen    []llm.Request
 }
 
-func (s *scripted) Stream(_ context.Context, p anthropic.BetaMessageNewParams, onText func(string)) (*anthropic.BetaMessage, error) {
-	s.seen = append(s.seen, p)
+func (s *scripted) Stream(_ context.Context, req llm.Request, onText func(string)) (llm.Message, llm.Stop, error) {
+	s.seen = append(s.seen, req)
 	var m anthropic.BetaMessage
 	if err := json.Unmarshal([]byte(s.replies[len(s.seen)-1]), &m); err != nil {
-		return nil, err
+		return llm.Message{}, "", err
 	}
-	for _, b := range m.Content {
-		if t, ok := b.AsAny().(anthropic.BetaTextBlock); ok {
-			onText(t.Text)
-		}
+	out, stop := claude.FromMessage(&m)
+	if out.Text != "" {
+		onText(out.Text)
 	}
-	return &m, nil
+	return out, stop, nil
 }
 
 func reply(stop string, content ...string) string {
@@ -120,21 +123,17 @@ var adminData = fakeBackend{
 
 var adminMe = backend.User{UserID: "admin1", Role: "admin"}
 
-func newAgent(m Model) *Agent {
-	return New(m, adminData, Config{Model: "claude-opus-5-5", Effort: "low"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+func newAgent(m llm.Model) *Agent {
+	return New(m, adminData, Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-func toolResults(t *testing.T, p anthropic.BetaMessageNewParams) []map[string]any {
+func toolResults(t *testing.T, req llm.Request) []llm.ToolResult {
 	t.Helper()
-	last := p.Messages[len(p.Messages)-1]
-	b, _ := json.Marshal(last)
-	var m struct {
-		Content []map[string]any `json:"content"`
+	last := req.Messages[len(req.Messages)-1]
+	if last.Role != llm.RoleUser || len(last.ToolResults) == 0 {
+		t.Fatalf("last message is not tool results: %+v", last)
 	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatal(err)
-	}
-	return m.Content
+	return last.ToolResults
 }
 
 func TestRunDraftsTransfer(t *testing.T) {
@@ -161,13 +160,13 @@ func TestRunDraftsTransfer(t *testing.T) {
 		t.Fatalf("draft event = %+v", draft)
 	}
 	res := toolResults(t, m.seen[1])
-	if len(res) != 1 || res[0]["is_error"] == true {
-		t.Fatalf("tool result = %v", res)
+	if len(res) != 1 || res[0].IsError || res[0].CallID != "t1" || res[0].Name != "draft_transfer" {
+		t.Fatalf("tool result = %+v", res)
 	}
-	// Request shape: system, tools, effort, fallbacks.
+	// Request shape: system prompt and the user tools.
 	p := m.seen[0]
-	if len(p.Tools) != len(userTools) || p.OutputConfig.Effort != "low" || len(p.System) != 1 {
-		t.Fatalf("params = %+v", p)
+	if len(p.Tools) != len(userTools) || p.System != userPrompt {
+		t.Fatalf("request = %+v", p)
 	}
 }
 
@@ -199,8 +198,8 @@ func TestRunToolErrorsGoBackToModel(t *testing.T) {
 			if drafts != 0 {
 				t.Fatal("drafted despite invalid input")
 			}
-			if res := toolResults(t, m.seen[1]); res[0]["is_error"] != true {
-				t.Fatalf("want error result, got %v", res)
+			if res := toolResults(t, m.seen[1]); !res[0].IsError {
+				t.Fatalf("want error result, got %+v", res)
 			}
 		})
 	}
@@ -238,19 +237,15 @@ func TestRunMaxTokensMidToolCall(t *testing.T) {
 	}
 }
 
-func TestToolSchemasAreStrict(t *testing.T) {
+func TestToolSchemasAreObjects(t *testing.T) {
 	for _, tl := range append(append([]tool(nil), userTools...), adminTools...) {
-		b, _ := json.Marshal(tl.def)
-		var d struct {
-			Strict bool `json:"strict"`
-			Eager  bool `json:"eager_input_streaming"`
-			Schema struct {
-				AP *bool `json:"additionalProperties"`
-			} `json:"input_schema"`
+		if tl.def.Name == "" || tl.def.Description == "" || tl.def.Properties == nil {
+			t.Errorf("%+v", tl.def)
 		}
-		_ = json.Unmarshal(b, &d)
-		if !d.Strict || !d.Eager || d.Schema.AP == nil || *d.Schema.AP {
-			t.Errorf("%s: %s", tl.def.Name, b)
+		for _, r := range tl.def.Required {
+			if _, ok := tl.def.Properties[r]; !ok {
+				t.Errorf("%s: required %q is not a property", tl.def.Name, r)
+			}
 		}
 	}
 }
@@ -279,7 +274,7 @@ func TestRunGivesTodaysDateOnFirstMessage(t *testing.T) {
 }
 
 // runTool runs one admin tool call through the loop and returns its result and any draft.
-func runAdminTool(t *testing.T, name, input string) (map[string]any, *Draft) {
+func runAdminTool(t *testing.T, name, input string) (llm.ToolResult, *Draft) {
 	t.Helper()
 	m := &scripted{replies: []string{reply("tool_use", use("t1", name, input)), reply("end_turn", text("ok"))}}
 	var draft *Draft
@@ -320,7 +315,7 @@ func TestAdminDraftsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, d := runAdminTool(t, c[0], c[1])
-			if d != nil || res["is_error"] != true {
+			if d != nil || !res.IsError {
 				t.Fatalf("draft=%+v result=%v", d, res)
 			}
 		})
@@ -334,8 +329,7 @@ func TestFindUsersPages(t *testing.T) {
 		Scanned  int                 `json:"usersScanned"`
 		Complete bool                `json:"searchedAllUsers"`
 	}
-	content := res["content"].([]any)[0].(map[string]any)["text"].(string)
-	if err := json.Unmarshal([]byte(content), &out); err != nil {
+	if err := json.Unmarshal([]byte(res.Content), &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Users) != 1 || out.Users[0].UserID != "u1" || out.Scanned != 3 || !out.Complete {
@@ -351,8 +345,7 @@ func TestUserProfileHasNoAdminTools(t *testing.T) {
 	}
 	// same-named tools must be the user versions
 	ut, _ := User.tool("list_requests")
-	b, _ := json.Marshal(ut.def)
-	if strings.Contains(string(b), "userId") {
+	if _, ok := ut.def.Properties["userId"]; ok {
 		t.Error("user list_requests exposes userId")
 	}
 }
