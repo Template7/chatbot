@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/shopspring/decimal"
 
 	"github.com/Template7/chatbot/internal/backend"
+	"github.com/Template7/chatbot/internal/llm"
 )
 
 // Backend is the part of the backend API the tools use. Every call carries the
@@ -71,16 +71,18 @@ func (e toolError) Error() string { return e.msg }
 func badInput(format string, a ...any) error { return toolError{fmt.Sprintf(format, a...)} }
 
 type tool struct {
-	def anthropic.BetaToolParam
+	def llm.Tool
 	run func(ctx context.Context, t *turn, input json.RawMessage) (any, error)
 }
 
-func schema(props map[string]any, required ...string) anthropic.BetaToolInputSchemaParam {
-	return anthropic.BetaToolInputSchemaParam{
-		Properties:  props,
-		Required:    required,
-		ExtraFields: map[string]any{"additionalProperties": false},
-	}
+// params is a tool's input: these properties, nothing else.
+type params struct {
+	props    map[string]any
+	required []string
+}
+
+func schema(props map[string]any, required ...string) params {
+	return params{props: props, required: required}
 }
 
 var (
@@ -92,18 +94,13 @@ var (
 	cursor   = map[string]any{"type": "string", "description": "nextCursor from the previous page; omit for the first page."}
 )
 
-func def(name, desc string, s anthropic.BetaToolInputSchemaParam) anthropic.BetaToolParam {
-	return anthropic.BetaToolParam{
-		Name:                name,
-		Description:         anthropic.String(desc),
-		InputSchema:         s,
-		Strict:              anthropic.Bool(true),
-		EagerInputStreaming: anthropic.Bool(true),
-	}
+func def(name, desc string, p params) llm.Tool {
+	return llm.Tool{Name: name, Description: desc, Properties: p.props, Required: p.required}
 }
 
 // decode parses tool input strictly: unknown fields and malformed JSON are
-// errors, because eager input streaming hands us unvalidated input.
+// errors, because models can send unvalidated input (Claude streams it before
+// validation; Gemini does not enforce the schema).
 func decode(input json.RawMessage, v any) error {
 	d := json.NewDecoder(strings.NewReader(string(input)))
 	d.DisallowUnknownFields()

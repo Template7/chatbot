@@ -20,10 +20,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
-
 	"github.com/Template7/chatbot/internal/agent"
 	"github.com/Template7/chatbot/internal/backend"
+	"github.com/Template7/chatbot/internal/llm"
 	"github.com/Template7/chatbot/internal/store"
 )
 
@@ -37,7 +36,7 @@ type Users interface {
 
 // Runner answers a message (agent.Agent).
 type Runner interface {
-	Run(ctx context.Context, p agent.Profile, token string, me backend.User, history []anthropic.BetaMessageParam, message string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error)
+	Run(ctx context.Context, p agent.Profile, token string, me backend.User, history []llm.Message, message string, emit func(agent.Event)) ([]llm.Message, error)
 }
 
 // Server serves the chat API.
@@ -165,7 +164,7 @@ func (s *Server) turn(p agent.Profile, w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	// deferred, so a panic in the turn can't leave the conversation busy for good;
 	// history stays nil on error or panic: the failed turn is dropped
-	var history []anthropic.BetaMessageParam
+	var history []llm.Message
 	defer func() { s.store.End(conv.ID, history) }()
 	history, err = s.agent.Run(ctx, p, token, user, conv.Messages, req.Message, func(e agent.Event) { sse.send(e.Type, e) })
 	if err != nil {
@@ -178,13 +177,12 @@ func (s *Server) turn(p agent.Profile, w http.ResponseWriter, r *http.Request) {
 }
 
 func userMessage(err error) string {
-	var apiErr *anthropic.Error
 	switch {
 	case errors.Is(err, agent.ErrRefused), errors.Is(err, agent.ErrTooManySteps), errors.Is(err, agent.ErrTooLong):
 		return err.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the assistant took too long; try again"
-	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests:
+	case errors.Is(err, llm.ErrRateLimited):
 		return "the assistant is busy; try again in a moment"
 	default:
 		return "the assistant is unavailable; try again later"

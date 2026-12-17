@@ -3,10 +3,10 @@
 The in-app AI assistant for [Template7](https://github.com/Template7). It has two profiles:
 
 - **User** (`/chat/v1/messages`): answers questions about the signed-in user's wallets, history and deposit/withdraw requests, and prepares transfers and requests for the user to confirm.
-- **Admin** (`/chat/v1/admin/messages`, admins only): answers questions about the dashboard, users, any wallet, requests and the audit log, and prepares approvals, rejections and account-status changes for the admin to confirm. It runs on Claude (`claude-opus-5-5` by default) through the Anthropic Go SDK.
+- **Admin** (`/chat/v1/admin/messages`, admins only): answers questions about the dashboard, users, any wallet, requests and the audit log, and prepares approvals, rejections and account-status changes for the admin to confirm. It runs on Claude (`claude-opus-5-5` by default, Anthropic Go SDK) or Gemini (Google Gen AI Go SDK), chosen at startup with `CHAT_PROVIDER`.
 
 ```
-browser ──/chat──▶ chatbot ──▶ Claude API
+browser ──/chat──▶ chatbot ──▶ Claude API or Gemini API
    │                  │
    │                  └──(user's own token)──▶ backend /api/v1/...  (read only)
    └──(user confirms a draft)──▶ backend /api/v1/transfer, .../deposit-requests, ...
@@ -111,6 +111,9 @@ You need Go 1.27 and a running backend (see the backend README; it listens on `l
 ```sh
 ant auth login            # or: export ANTHROPIC_API_KEY=...
 go run ./cmd/chatbot      # listens on :8090
+
+# or with Gemini (a Google AI Studio key):
+CHAT_PROVIDER=gemini GEMINI_API_KEY=... go run ./cmd/chatbot
 ```
 
 Try it with a user token:
@@ -133,17 +136,23 @@ docker run --rm -p 8090:8090 -e ANTHROPIC_API_KEY -e BACKEND_URL=http://host.doc
 
 | env | default | |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | none | API key. Not needed after `ant auth login` on a dev machine. |
+| `CHAT_PROVIDER` | `claude` | `claude` or `gemini`. Fixed while the server runs: conversations keep the provider's own message format. |
+| `ANTHROPIC_API_KEY` | none | Claude API key. Not needed after `ant auth login` on a dev machine. |
+| `GEMINI_API_KEY` | none | Gemini API key (Google AI Studio). Required with `CHAT_PROVIDER=gemini`; `GOOGLE_API_KEY` also works. |
 | `BACKEND_URL` | `http://localhost:8080` | Backend base URL. |
 | `LISTEN_ADDR` | `:8090` | Address to listen on. |
-| `CHAT_MODEL` | `claude-opus-5-5` | Claude model. |
-| `CHAT_EFFORT` | `low` | `low` / `medium` / `high` / `xhigh` / `max`. `low` keeps chat fast and cheap. |
+| `CHAT_MODEL` | `claude-opus-5-5` / `gemini-2.5-flash` | Model, by provider. |
+| `CHAT_EFFORT` | `low` | `low` / `medium` / `high` / `xhigh` / `max`. `low` keeps chat fast and cheap. Claude: the `effort` setting. Gemini: the thinking level (`xhigh` and `max` mean `high`); Gemini 2.5 models ignore it. |
 | `CHAT_MAX_STEPS` | `8` | Model calls per message (tool loop limit). |
 | `CHAT_RATE_PER_MINUTE` | `10` | Messages per user per minute. `0` turns the limit off. |
 | `CHAT_IDLE_MINUTES` | `60` | Forget a conversation after this long without messages. |
 | `CHAT_MAX_CONVERSATIONS` | `5` | Conversations kept per user. The oldest is dropped. |
 
-Model requests stream, cache the system prompt, tools and history, and enable server-side refusal fallbacks (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
+Model requests stream. With Claude they also cache the system prompt, tools and history, and enable server-side refusal fallbacks (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
+
+`internal/llm` is the provider-neutral model interface; `internal/llm/claude` and `internal/llm/gemini` implement it. Each assistant reply also keeps the provider's own copy, sent back unchanged on later requests, so Claude's thinking blocks and Gemini's thought signatures survive the tool loop.
+
+**Gemini free tier:** Google may use prompts and responses sent with a free-tier AI Studio key to improve its products. The chatbot sends wallet balances, transactions and usernames to the model: use the free tier with test data only.
 
 ## Limitations / next steps
 

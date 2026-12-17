@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,10 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
-
 	"github.com/Template7/chatbot/internal/agent"
 	"github.com/Template7/chatbot/internal/backend"
+	"github.com/Template7/chatbot/internal/llm"
 	"github.com/Template7/chatbot/internal/store"
 )
 
@@ -35,9 +35,9 @@ func (u users) Me(_ context.Context, token string) (backend.User, error) {
 // echo replies with the number of messages it was given.
 type echo struct{}
 
-func (echo) Run(_ context.Context, p agent.Profile, _ string, _ backend.User, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
+func (echo) Run(_ context.Context, p agent.Profile, _ string, _ backend.User, h []llm.Message, msg string, emit func(agent.Event)) ([]llm.Message, error) {
 	emit(agent.Event{Type: "text", Text: p.Name + ":" + msg})
-	return append(h, anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(msg))), nil
+	return append(h, llm.Message{Role: llm.RoleUser, Text: msg}), nil
 }
 
 type event struct {
@@ -136,7 +136,7 @@ func TestRateLimit(t *testing.T) {
 // panicOnce panics on its first turn, then echoes.
 type panicOnce struct{ done bool }
 
-func (p *panicOnce) Run(ctx context.Context, pr agent.Profile, tok string, me backend.User, h []anthropic.BetaMessageParam, msg string, emit func(agent.Event)) ([]anthropic.BetaMessageParam, error) {
+func (p *panicOnce) Run(ctx context.Context, pr agent.Profile, tok string, me backend.User, h []llm.Message, msg string, emit func(agent.Event)) ([]llm.Message, error) {
 	if !p.done {
 		p.done = true
 		panic("tool blew up")
@@ -180,5 +180,11 @@ func TestAdminRoute(t *testing.T) {
 	id := evs[0].data["conversationId"].(string)
 	if code, _ := post(t, h, "r", `{"conversationId":"`+id+`","message":"x"}`); code != 404 {
 		t.Fatalf("cross-profile: %d", code)
+	}
+}
+
+func TestUserMessageRateLimited(t *testing.T) {
+	if got := userMessage(fmt.Errorf("%w: 429", llm.ErrRateLimited)); got != "the assistant is busy; try again in a moment" {
+		t.Fatal(got)
 	}
 }

@@ -12,9 +12,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
-
 	"github.com/Template7/chatbot/internal/backend"
+	"github.com/Template7/chatbot/internal/llm"
 )
 
 // Event is something the client should see while a turn runs.
@@ -25,22 +24,14 @@ type Event struct {
 	*Draft
 }
 
-// Model sends one request and streams its text. It returns the full message.
-type Model interface {
-	Stream(ctx context.Context, params anthropic.BetaMessageNewParams, onText func(string)) (*anthropic.BetaMessage, error)
-}
-
-// Config sets the model and limits.
+// Config sets the limits. The model itself is chosen by the llm.Model.
 type Config struct {
-	Model     string
-	Effort    string // low, medium, high, xhigh or max
-	MaxTokens int64
-	MaxSteps  int // model requests per turn
+	MaxSteps int // model requests per turn
 }
 
 // Agent answers chat messages.
 type Agent struct {
-	model   Model
+	model   llm.Model
 	backend Backend
 	cfg     Config
 	log     *slog.Logger
@@ -48,10 +39,7 @@ type Agent struct {
 }
 
 // New returns an agent.
-func New(m Model, b Backend, cfg Config, log *slog.Logger) *Agent {
-	if cfg.MaxTokens == 0 {
-		cfg.MaxTokens = 16000
-	}
+func New(m llm.Model, b Backend, cfg Config, log *slog.Logger) *Agent {
 	if cfg.MaxSteps == 0 {
 		cfg.MaxSteps = 8
 	}
@@ -66,15 +54,6 @@ var ErrTooManySteps = errors.New("the assistant took too many steps; try a simpl
 
 // ErrTooLong means the reply hit the output limit in the middle of a tool call.
 var ErrTooLong = errors.New("the assistant's reply was too long; try a narrower question")
-
-func hasToolUse(m *anthropic.BetaMessage) bool {
-	for _, b := range m.Content {
-		if _, ok := b.AsAny().(anthropic.BetaToolUseBlock); ok {
-			return true
-		}
-	}
-	return false
-}
 
 type turn struct {
 	backend Backend
@@ -112,121 +91,83 @@ func (t *turn) draft(d Draft) Draft {
 	return d
 }
 
-func (a *Agent) params(p Profile, history []anthropic.BetaMessageParam) anthropic.BetaMessageNewParams {
-	ts := make([]anthropic.BetaToolUnionParam, len(p.tools))
+func (p Profile) request(history []llm.Message) llm.Request {
+	ts := make([]llm.Tool, len(p.tools))
 	for i := range p.tools {
-		d := p.tools[i].def
-		ts[i] = anthropic.BetaToolUnionParam{OfTool: &d}
+		ts[i] = p.tools[i].def
 	}
-	return anthropic.BetaMessageNewParams{
-		Model:     anthropic.Model(a.cfg.Model),
-		MaxTokens: a.cfg.MaxTokens,
-		System:    []anthropic.BetaTextBlockParam{{Text: p.system}},
-		Tools:     ts,
-		Messages:  history,
-		// Caches tools + system + history up to the last message.
-		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
-		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffort(a.cfg.Effort)},
-		// A refused request is re-served by a fallback model chosen per refusal category.
-		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
-		Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
-	}
+	return llm.Request{System: p.system, Tools: ts, Messages: history}
 }
 
 // Run answers one user message. history is the conversation so far and is not
 // modified; the returned slice is the history including this turn. On error the
 // returned history is nil and the conversation should be left as it was.
-func (a *Agent) Run(ctx context.Context, p Profile, token string, me backend.User, history []anthropic.BetaMessageParam, message string, emit func(Event)) ([]anthropic.BetaMessageParam, error) {
+func (a *Agent) Run(ctx context.Context, p Profile, token string, me backend.User, history []llm.Message, message string, emit func(Event)) ([]llm.Message, error) {
 	t := &turn{backend: a.backend, token: token, me: me, emit: emit}
-	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(message)}
+	text := message
 	if len(history) == 0 {
 		// the model has no clock: give it today's date for "yesterday", "last week"
-		blocks = append([]anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(contextNote(a.now()))}, blocks...)
+		text = contextNote(a.now()) + "\n\n" + message
 	}
-	msgs := append(append([]anthropic.BetaMessageParam(nil), history...), anthropic.NewBetaUserMessage(blocks...))
+	msgs := append(append([]llm.Message(nil), history...), llm.Message{Role: llm.RoleUser, Text: text})
 
 	for range a.cfg.MaxSteps {
-		resp, err := a.model.Stream(ctx, a.params(p, msgs), func(s string) { emit(Event{Type: "text", Text: s}) })
+		resp, stop, err := a.model.Stream(ctx, p.request(msgs), func(s string) { emit(Event{Type: "text", Text: s}) })
 		if err != nil {
 			return nil, err
 		}
-		switch resp.StopReason {
-		case anthropic.BetaStopReasonRefusal:
+		switch stop {
+		case llm.StopRefusal:
 			return nil, ErrRefused
-		case anthropic.BetaStopReasonToolUse:
-		case anthropic.BetaStopReasonMaxTokens:
+		case llm.StopToolUse:
+		case llm.StopMaxTokens:
 			// A cut-off tool call can't be run or kept in history unanswered.
-			if hasToolUse(resp) {
+			if len(resp.ToolCalls) > 0 {
 				return nil, ErrTooLong
 			}
-			return append(msgs, resp.ToParam()), nil
+			return append(msgs, resp), nil
 		default:
-			// end_turn, max_tokens, pause_turn...: the reply is final for this turn.
-			return append(msgs, resp.ToParam()), nil
+			return append(msgs, resp), nil
 		}
-		msgs = append(msgs, resp.ToParam())
+		msgs = append(msgs, resp)
 
 		// Run every tool call and return all results in one user message.
-		var results []anthropic.BetaContentBlockParamUnion
-		for _, block := range resp.Content {
-			use, ok := block.AsAny().(anthropic.BetaToolUseBlock)
-			if !ok {
-				continue
-			}
-			results = append(results, a.call(ctx, p, t, use))
+		results := make([]llm.ToolResult, 0, len(resp.ToolCalls))
+		for _, call := range resp.ToolCalls {
+			results = append(results, a.call(ctx, p, t, call))
 		}
-		msgs = append(msgs, anthropic.NewBetaUserMessage(results...))
+		msgs = append(msgs, llm.Message{Role: llm.RoleUser, ToolResults: results})
 	}
 	return nil, ErrTooManySteps
 }
 
-func (a *Agent) call(ctx context.Context, p Profile, t *turn, use anthropic.BetaToolUseBlock) anthropic.BetaContentBlockParamUnion {
-	tl, ok := p.tool(use.Name)
+func (a *Agent) call(ctx context.Context, p Profile, t *turn, call llm.ToolCall) llm.ToolResult {
+	res := llm.ToolResult{CallID: call.ID, Name: call.Name}
+	tl, ok := p.tool(call.Name)
 	if !ok {
-		return anthropic.NewBetaToolResultBlock(use.ID, fmt.Sprintf("unknown tool %q", use.Name), true)
+		res.Content, res.IsError = fmt.Sprintf("unknown tool %q", call.Name), true
+		return res
 	}
-	t.emit(Event{Type: "tool", Tool: use.Name})
-	out, err := tl.run(ctx, t, json.RawMessage(use.JSON.Input.Raw()))
+	t.emit(Event{Type: "tool", Tool: call.Name})
+	out, err := tl.run(ctx, t, call.Input)
 	if err != nil {
 		var te toolError
 		if !errors.As(err, &te) {
-			a.log.WarnContext(ctx, "tool failed", "tool", use.Name, "err", err)
+			a.log.WarnContext(ctx, "tool failed", "tool", call.Name, "err", err)
 		}
-		return anthropic.NewBetaToolResultBlock(use.ID, errorText(err), true)
+		res.Content, res.IsError = errorText(err), true
+		return res
 	}
 	if d, ok := out.(Draft); ok {
 		out = map[string]any{"draft": d, "status": "shown to the user to confirm; nothing has been sent"}
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
-		return anthropic.NewBetaToolResultBlock(use.ID, "the tool failed", true)
+		res.Content, res.IsError = "the tool failed", true
+		return res
 	}
-	return anthropic.NewBetaToolResultBlock(use.ID, string(b), false)
-}
-
-// Claude is the Model backed by the Anthropic API.
-type Claude struct{ Client anthropic.Client }
-
-// Stream implements Model.
-func (c Claude) Stream(ctx context.Context, params anthropic.BetaMessageNewParams, onText func(string)) (*anthropic.BetaMessage, error) {
-	stream := c.Client.Beta.Messages.NewStreaming(ctx, params)
-	defer stream.Close()
-	msg := &anthropic.BetaMessage{}
-	for stream.Next() {
-		ev := stream.Current()
-		if err := msg.Accumulate(ev); err != nil {
-			return nil, err
-		}
-		if d, ok := ev.AsAny().(anthropic.BetaRawContentBlockDeltaEvent); ok {
-			if td, ok := d.Delta.AsAny().(anthropic.BetaTextDelta); ok {
-				onText(td.Text)
-			}
-		}
-	}
-	if err := stream.Err(); err != nil {
-		return nil, err
-	}
-	return msg, nil
+	res.Content = string(b)
+	return res
 }
 
 // contextNote is the per-conversation context put before the first message; the
